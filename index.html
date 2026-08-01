@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <!-- Mandatory PWA tags for Fullscreen/Notch on 12 Pro Max -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="LuminScan" />
+    <title>LuminScan: Dark Mode HUD</title>
+    <style>
+        * { box-sizing: border-box; user-select: none; -webkit-user-select: none; margin: 0; padding: 0; }
+        body, html {
+            width: 100%; height: 100%; overflow: hidden;
+            background-color: #000; font-family: monospace; color: #fff;
+        }
+        #output-canvas {
+            display: block; width: 100vw; height: 100vh; object-fit: cover;
+            touch-action: none; filter: brightness(1.2) contrast(1.1); /* Hardware brightness boost */
+        }
+        #ui-overlay {
+            position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+            pointer-events: none; z-index: 10;
+            display: flex; flex-direction: column; justify-content: space-between;
+            padding: calc(env(safe-area-inset-top) + 15px) 20px env(safe-area-inset-bottom, 15px);
+        }
+        .hud-row { display: flex; justify-content: space-between; align-items: center; }
+        .hud-badge {
+            background: rgba(0, 0, 0, 0.5); backdrop-filter: blur(5px);
+            padding: 8px 14px; border-radius: 12px; border: 1px solid rgba(0, 255, 0, 0.3);
+            font-size: 11px; color: #0f0; letter-spacing: 1px;
+        }
+        #center-hud {
+            position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            width: 80vw; height: 30vh;
+            border: 2px dashed rgba(0, 255, 0, 0.2);
+            display: flex; align-items: center; justify-content: center;
+        }
+        #start-btn {
+            position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            padding: 20px 40px; background: rgba(0, 255, 0, 0.8);
+            border: 1px solid #fff; color: #000; font-size: 18px; font-weight: bold;
+            border-radius: 10px; cursor: pointer; z-index: 100;
+        }
+    </style>
+</head>
+<body>
+
+    <button id="start-btn">TAP TO INITIALIZE SCANNER</button>
+    <canvas id="output-canvas"></canvas>
+    
+    <div id="ui-overlay">
+        <div class="hud-row">
+            <div class="hud-badge">LUMINANCE AMPLIFIER // v1.0</div>
+            <div class="hud-badge">MODE: HEATMAP // GPU: ACTIVE</div>
+        </div>
+        <div id="center-hud">
+            <div style="width: 20px; height: 2px; background: rgba(0,255,0,0.5); position: absolute;"></div>
+            <div style="height: 20px; width: 2px; background: rgba(0,255,0,0.5); position: absolute;"></div>
+        </div>
+        <div class="hud-row">
+            <div class="hud-badge">REAR_CAM 12PM</div>
+            <div class="hud-badge">FPS: <span id="fps-counter">60</span></div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('output-canvas');
+        const ctx = canvas.getContext('2d');
+        const startBtn = document.getElementById('start-btn');
+        const fpsCounter = document.getElementById('fps-counter');
+        const video = document.createElement('video'); // Hidden video element
+
+        let width, height, frameCount = 0, lastTime = 0;
+
+        function resize() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            // Setup retina display scaling
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = width * dpr;
+            canvas.height = height * dpr;
+            ctx.scale(dpr, dpr);
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        async function startCamera() {
+            try {
+                // Request back camera specifically (ideal for low light)
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { 
+                        facingMode: "environment", 
+                        width: { ideal: 1920 },
+                        height: { ideal: 1080 } 
+                    },
+                    audio: false
+                });
+                video.srcObject = stream;
+                video.setAttribute('playsinline', true); // Required for iOS
+                video.play();
+                startBtn.style.display = 'none';
+                requestAnimationFrame(processFrame);
+            } catch (err) {
+                alert(`Scanner initialization failed: ${err}`);
+            }
+        }
+
+        // --- Core Shader Physics (Software LiDAR Simulation) ---
+        function processFrame(currentTime) {
+            // Check if video is actually ready
+            if (video.readyState === video.HAVE_ENOUGH_DATA) {
+                // 1. Draw raw video onto our canvas
+                ctx.drawImage(video, 0, 0, width, height);
+
+                // 2. Read raw pixel data for GPU processing
+                const imageData = ctx.getImageData(0, 0, width, height);
+                const data = imageData.data; // Raw array: [R, G, B, A, R, G, B, A...]
+
+                // 3. Apply Threshold & Heatmap Algorithm
+                for (let i = 0; i < data.length; i += 4) {
+                    const r = data[i];
+                    const g = data[i + 1];
+                    const b = data[i + 2];
+
+                    // Calculate luminance (brightness) using native Swift multipliers
+                    const avg = (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
+                    
+                    // --- Threshold Cheat ---
+                    // Amplify differences in dark areas to simulate depth contrast
+                    if (avg < 30) {
+                        // Dead black area: Amplify to dark blue (deep space)
+                        data[i] = 0;   // R
+                        data[i+1] = 0; // G
+                        data[i+2] = avg * 6; // B (Amplify low light to blue)
+                    } else if (avg < 80) {
+                        // Midtones (Surfaces): Shift to neon green (Tactical mode)
+                        data[i] = 0;
+                        data[i+1] = avg * 2; 
+                        data[i+2] = 0;
+                    } else if (avg < 180) {
+                        // Highlights: Transition to yellow (Edges)
+                        data[i] = avg; 
+                        data[i+1] = avg;
+                        data[i+2] = 0;
+                    } else {
+                        // Brightness (Movement/Light source): Pure white
+                        data[i] = 255; 
+                        data[i+1] = 255;
+                        data[i+2] = 255;
+                    }
+                }
+
+                // 4. Write modified pixels back to the GPU
+                ctx.putImageData(imageData, 0, 0);
+            }
+
+            // --- Performance Tracking ---
+            frameCount++;
+            if (currentTime > lastTime + 1000) {
+                fpsCounter.innerText = frameCount;
+                frameCount = 0;
+                lastTime = currentTime;
+            }
+
+            // Loop smoothly at 60 FPS
+            requestAnimationFrame(processFrame);
+        }
+
+        startBtn.addEventListener('click', startCamera);
+    </script>
+</body>
+</html>
